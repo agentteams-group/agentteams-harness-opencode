@@ -13,7 +13,7 @@ from matrix_channel import MatrixClient
 from matrix_bridge import managed_matrix_event, managed_rooms, runtime_matrix_context, runtime_agent_user_ids, materialize_attachment
 from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable
 from worker_matrix_state import WorkerMatrix, matrix_event_key
-from worker_matrix_raw import RawWorkerSync, publish_raw_saved, raw_room_history
+from worker_matrix_raw import RawWorkerSync, publish_raw_saved, raw_room_history, room_history_context
 from worker_handoff import recovery_scanned
 from runtime_observability import event as log
 
@@ -203,7 +203,8 @@ class Bridge:
         if not notification:
             history = raw_room_history(self.client, self.matrix, self.own, source["room_id"], source["event_id"],
                                        lambda room, raw: self.classify(room, raw) == ("message", None))
-            text += "\nEarlier authorized Matrix context:\n" + json.dumps(history)
+            if history:
+                text = room_history_context(history, self.own) + text
         if decoded.get("kind", "text") != "text":
             prompt, _ = materialize_attachment({**decoded, "room_id": source["room_id"], "event_id": source["event_id"]},
                                               self.client, self.workspace, 25 * 1024 * 1024)

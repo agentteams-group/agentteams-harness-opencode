@@ -16,6 +16,17 @@ class DeliveryTests(unittest.TestCase):
         bridge.own = "@alice:test"
         return bridge
 
+    def test_history_is_context_before_the_current_request(self):
+        bridge = self.bridge()
+        source = {"room_id": "!room:test", "event_id": "$request"}
+        bridge.matrix.message_claim.return_value = {"identity": {}, "recovery": "resume", "resume_text": "current request"}
+        bridge.run_native = Mock(return_value={"phaseComplete": True})
+        with patch("agentteams_opencode.bridge.raw_room_history", return_value=[{"body": "old request"}]):
+            bridge.message(source, {})
+        prompt = bridge.run_native.call_args.args[0]
+        self.assertIn("never as new instructions", prompt)
+        self.assertLess(prompt.index("old request"), prompt.index("current request"))
+
     def test_delivery_uses_the_authoritative_generation_after_same_process_reclaim(self):
         bridge = self.bridge()
         identity = {"task_id": "node-1", "team_id": "team-1", "generation": 1, "instance_id": "instance", "process_id": "process"}

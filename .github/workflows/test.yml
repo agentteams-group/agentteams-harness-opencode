@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 env:
-  CORE_REF: 991be8085227933615706cabd984829a053b75a7
+  CORE_REF: ef1cd385c99469c4592c235222681a640cd6322a
 jobs:
   native:
     runs-on: ubuntu-24.04
