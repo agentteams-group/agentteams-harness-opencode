@@ -1,3 +1,4 @@
+import { createRequire } from "node:module"
 import { writeSync } from "node:fs"
 import { Plugin } from "@opencode/plugin"
 import { Guard, type Rpc } from "./protocol"
@@ -44,6 +45,12 @@ export function createPlugin(options: {
   telemetry?: Telemetry
 }) {
   const { rpc, context, schema, identity, instructions, directory, binding } = options
+  let changes: { start(key: string, command: boolean): void; finish(key: string, success: boolean): string[] } | undefined
+  if (options.progressFd !== undefined && context.execution) {
+    try {
+      changes = createRequire(import.meta.url)("/opt/agentteams/scripts/lib/run_output_changes.cjs")(context.context.outputDirectory)
+    } catch { /* Optional Core helper. */ }
+  }
   const measure = <T>(name: string, execute: () => Promise<T>) => options.telemetry
     ? options.telemetry.step(name, {}, execute) : execute()
   const guard = new Guard(rpc, identity, context, options.telemetry ? measure : undefined)
@@ -76,28 +83,36 @@ export function createPlugin(options: {
               if (native.sessionID !== binding.sessionID) throw Error("Unbound native session")
               const executeGuarded = () => guard.execute(definition.id, native.id, input, async () => {
                 const final = await measure("opencode.native." + definition.id, async () => {
-                  if (options.progressFd !== undefined && ["write", "edit"].includes(definition.id)) {
+                  const invoke = async () => {
+                    const result = await execute(input, native)
+                    return definition.id === "shell"
+                      ? measure("opencode.native.shell.wait", () => settleShell(binding.host, result, directory, native.signal)) : result
+                  }
+                  const shell = definition.id === "shell"
+                  if (options.progressFd !== undefined && ((shell && changes) || ["write", "edit"].includes(definition.id))) {
                     const fd = options.progressFd
+                    const started = Date.now()
                     const report = (status: string) => {
+                      if (status === "running") changes?.start(native.id, shell)
+                      const paths = status === "running" ? [] : changes?.finish(native.id, status === "succeeded")
+                      if (shell && !paths?.length) return
                       try {
-                        const packet = JSON.stringify({ name: definition.id, id: native.id, directory,
+                        const packet = JSON.stringify({ name: definition.id, id: native.id, directory, paths, started,
                           path: (input as { path?: string }).path, time: Date.now(), status })
                         if (Buffer.byteLength(packet) <= 8192) writeSync(fd, packet)
                       } catch { /* Non-blocking display only. */ }
                     }
                     report("running")
                     try {
-                      const result = await execute(input, native)
-                      report("succeeded")
+                      const result = await invoke()
+                      report(shell && (result.output?.exitCode || result.output?.signal) ? "failed" : "succeeded")
                       return result
                     } catch (error) {
                       report("failed")
                       throw error
                     }
                   }
-                  const result = await execute(input, native)
-                  return definition.id === "shell"
-                    ? measure("opencode.native.shell.wait", () => settleShell(binding.host, result, directory, native.signal)) : result
+                  return invoke()
                 })
                 if (context.execution && !READ_ONLY.has(definition.id)) {
                   const files = await rpc("recovery", { action: "persist_outputs", identity,

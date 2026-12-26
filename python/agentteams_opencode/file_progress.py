@@ -67,11 +67,22 @@ def consume(reader, stopped, client, room, run_id):
         try:
             row = json.loads(packet)
             key, name, status = row["id"], row["name"], row["status"]
-            if name not in ("write", "edit") or status not in ("running", "failed", "succeeded"):
+            if name not in ("write", "edit", "shell") or status not in ("running", "failed", "succeeded"):
                 continue
             if not isinstance(key, str) or not key or len(key) > 512 or not isinstance(row["time"], int):
                 continue
-            if status == "running":
+            if name == "shell":
+                if status != "succeeded" or not isinstance(row.get("paths"), list):
+                    continue
+                targets = files.snapshots(row["paths"], row["directory"])
+                if not targets:
+                    continue
+                previous = None
+                block = dict(type="tool_call", tool_call_id=key, tool_name=name, status=status,
+                             started_at=row["started"], finished_at=row["time"], arguments={}, file_activity=targets[0])
+                if len(targets) > 1:
+                    block["additional_files"] = targets[1:]
+            elif status == "running":
                 if key in calls:
                     continue
                 info = files.snapshot(row["path"], row["directory"])

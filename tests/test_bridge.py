@@ -16,6 +16,20 @@ class DeliveryTests(unittest.TestCase):
         bridge.own = "@alice:test"
         return bridge
 
+    def test_single_shell_receipt(self):
+        from agentteams_opencode.file_progress import file_progress
+        client = Mock()
+        request = {"role": "worker", "event": {"room_id": "!room:test"}}
+        with patch("agentteams_opencode.file_progress.require_unencrypted_room"):
+            with file_progress(client, request, False) as fds:
+                for status in ["running", "failed", "succeeded"]:
+                    os.write(fds[0], json.dumps(dict(name="shell", paths=["a", "b"], directory=None,
+                        time=42, started=1, status=status, id="one", content="private")).encode())
+        self.assertEqual(client.send_content.call_count, 1)
+        block = client.send_content.call_args.args[1]["org.agentteams.run"]["blocks"][0]
+        self.assertEqual(block["additional_files"], [{"path": "b"}])
+        self.assertNotIn("private", str(block))
+
     def test_native_display_only_accepts_file_metadata(self):
         from agentteams_opencode.file_progress import file_progress
         client = Mock()
