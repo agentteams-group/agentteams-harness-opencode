@@ -8,6 +8,18 @@ export const TASK = "agentteams_task"
 const FILE_TOOLS = new Set(["read", "write", "edit", "glob", "grep", "shell", "skill"])
 const READ_ONLY = new Set(["read", "glob", "grep", "skill"])
 
+// Core returns up to 32 paths, oldest first. Preserve the most recent
+// complete paths within the Python datagram reader's byte limit.
+export function progressPacket(row: Record<string, unknown> & { paths?: string[] }) {
+  let packet = JSON.stringify(row)
+  if (Buffer.byteLength(packet) <= 8192) return packet
+  if (row.name !== "shell" || !row.paths) return
+  for (let start = 1; start < row.paths.length; start++) {
+    packet = JSON.stringify({ ...row, paths: row.paths.slice(start) })
+    if (Buffer.byteLength(packet) <= 8192) return packet
+  }
+}
+
 export type Binding = {
   sessionID: string
   host: any
@@ -97,9 +109,9 @@ export function createPlugin(options: {
                       const paths = status === "running" ? [] : changes?.finish(native.id, status === "succeeded")
                       if (shell && !paths?.length) return
                       try {
-                        const packet = JSON.stringify({ name: definition.id, id: native.id, directory, paths, started,
+                        const packet = progressPacket({ name: definition.id, id: native.id, directory, paths, started,
                           path: (input as { path?: string }).path, time: Date.now(), status })
-                        if (Buffer.byteLength(packet) <= 8192) writeSync(fd, packet)
+                        if (packet) writeSync(fd, packet)
                       } catch { /* Non-blocking display only. */ }
                     }
                     report("running")
