@@ -1,3 +1,4 @@
+import { writeSync } from "node:fs"
 import { Plugin } from "@opencode/plugin"
 import { Guard, type Rpc } from "./protocol"
 import type { Telemetry } from "./telemetry"
@@ -39,6 +40,7 @@ export function createPlugin(options: {
   rpc: Rpc; context: Record<string, any>; schema: any; identity: Record<string, any>
   instructions: string; directory: string; binding: Binding
   beforeModel?: (sessionID: string) => Promise<void>
+  progressFd?: number
   telemetry?: Telemetry
 }) {
   const { rpc, context, schema, identity, instructions, directory, binding } = options
@@ -74,6 +76,25 @@ export function createPlugin(options: {
               if (native.sessionID !== binding.sessionID) throw Error("Unbound native session")
               const executeGuarded = () => guard.execute(definition.id, native.id, input, async () => {
                 const final = await measure("opencode.native." + definition.id, async () => {
+                  if (options.progressFd !== undefined && ["write", "edit"].includes(definition.id)) {
+                    const fd = options.progressFd
+                    const report = (status: string) => {
+                      try {
+                        const packet = JSON.stringify({ name: definition.id, id: native.id, directory,
+                          path: (input as { path?: string }).path, time: Date.now(), status })
+                        if (Buffer.byteLength(packet) <= 8192) writeSync(fd, packet)
+                      } catch { /* Non-blocking display only. */ }
+                    }
+                    report("running")
+                    try {
+                      const result = await execute(input, native)
+                      report("succeeded")
+                      return result
+                    } catch (error) {
+                      report("failed")
+                      throw error
+                    }
+                  }
                   const result = await execute(input, native)
                   return definition.id === "shell"
                     ? measure("opencode.native.shell.wait", () => settleShell(binding.host, result, directory, native.signal)) : result

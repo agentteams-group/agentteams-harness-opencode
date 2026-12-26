@@ -16,6 +16,21 @@ class DeliveryTests(unittest.TestCase):
         bridge.own = "@alice:test"
         return bridge
 
+    def test_native_display_only_accepts_file_metadata(self):
+        from agentteams_opencode.file_progress import file_progress
+        client = Mock()
+        client.send_content.return_value = "$start"
+        request = {"role": "worker", "event": {"room_id": "!room:test"}}
+        with patch("agentteams_opencode.file_progress.require_unencrypted_room"):
+            with file_progress(client, request, False) as fds:
+                for status in ["running", "succeeded"]:
+                    os.write(fds[0], json.dumps(dict(name="write", path="notes.md", directory=None,
+                        time=42, status=status, id="one", content="private")).encode())
+        self.assertEqual(client.send_content.call_count, 2)
+        content = client.send_content.call_args.args[1]
+        self.assertEqual(content["m.new_content"]["org.agentteams.run"]["blocks"][0]["file_activity"], {"path": "notes.md"})
+        self.assertNotIn("private", str(content))
+
     def test_history_is_context_before_the_current_request(self):
         bridge = self.bridge()
         source = {"room_id": "!room:test", "event_id": "$request"}
