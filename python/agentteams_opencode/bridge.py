@@ -2,12 +2,14 @@
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlencode
 
 from matrix_channel import MatrixClient
 from matrix_bridge import managed_matrix_event, managed_rooms, runtime_matrix_context, runtime_agent_user_ids, materialize_attachment
@@ -19,6 +21,24 @@ from runtime_observability import event as log
 
 from .config import load
 from .prompts import prepare as prepare_prompts
+
+
+def reporting_context(event, agents):
+    """Resolve the current Matrix sender independently of body text and session history."""
+    room, sender = event.get("room_id") or "", event.get("sender") or ""
+    if not room.startswith("!") or not sender.startswith("@") or sender in agents:
+        return ""
+    from task_coordination import controller_json
+    try:
+        data = controller_json("chat/timezone?" + urlencode({"room": room, "sender": sender}))
+        zone = data.get("effectiveTimezone") if isinstance(data, dict) else None
+        if isinstance(zone, str) and re.fullmatch(r"[A-Za-z0-9_+./-]{1,128}", zone):
+            return (f"Current sender's verified reporting timezone for this turn: {zone}. "
+                    "Use this fresh lookup unless explicitly asked for another zone. "
+                    "Include the zone when reporting a time.")
+    except (KeyError, OSError, ValueError):
+        pass
+    return "Sender timezone lookup failed. Label times UTC unless an explicit zone was requested."
 
 
 class Bridge:
@@ -84,6 +104,9 @@ class Bridge:
             request["sources"].append({"key": key, "snapshot": snapshot})
             request["event"] = {"room_id": source["room_id"], "event_id": source["event_id"],
                                 "sender": source["input"]["sender"], "meta": {"teamharness_coordination": notification} if notification else {}}
+            if not notification and request["event"]["sender"] != self.own:
+                if hint := reporting_context(request["event"], self.agents):
+                    request["instructions"] += "\n" + hint
         elif notification:
             request["event"] = {"event_id": "recovery", "room_id": notification.get("room_id"),
                                 "meta": {"teamharness_coordination": notification}}
