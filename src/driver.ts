@@ -20,6 +20,7 @@ export type Request = Frame & {
   home: string; directory: string; model: string; baseURL: string; apiKey: string
   identity: Record<string, any>; text: string; instructions: string
   sources?: Array<{ key: string; snapshot: any }>
+  progressFd?: number
   allowShell?: boolean
 }
 
@@ -50,7 +51,7 @@ export async function run(request: Request, rpc: Rpc = nativeRpc, check = false)
       { "agentteams.rpc.operation": String(payload.action || payload.operation || "") }, () => bridge(method, payload))
   }
   const plugin = createPlugin({ rpc, context, schema: prepared.schema, identity: request.identity,
-    telemetry: spans,
+    telemetry: spans, progressFd: request.progressFd,
     instructions: request.instructions, directory, binding,
     async beforeModel(sessionID) {
       if (committed) return

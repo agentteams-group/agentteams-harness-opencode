@@ -1,3 +1,5 @@
+import { createRequire } from "node:module"
+import { writeSync } from "node:fs"
 import { Plugin } from "@opencode/plugin"
 import { Guard, type Rpc } from "./protocol"
 import type { Telemetry } from "./telemetry"
@@ -5,6 +7,18 @@ import type { Telemetry } from "./telemetry"
 export const TASK = "agentteams_task"
 const FILE_TOOLS = new Set(["read", "write", "edit", "glob", "grep", "shell", "skill"])
 const READ_ONLY = new Set(["read", "glob", "grep", "skill"])
+
+// Core returns up to 32 paths, oldest first. Preserve the most recent
+// complete paths within the Python datagram reader's byte limit.
+export function progressPacket(row: Record<string, unknown> & { paths?: string[] }) {
+  let packet = JSON.stringify(row)
+  if (Buffer.byteLength(packet) <= 8192) return packet
+  if (row.name !== "shell" || !row.paths) return
+  for (let start = 1; start < row.paths.length; start++) {
+    packet = JSON.stringify({ ...row, paths: row.paths.slice(start) })
+    if (Buffer.byteLength(packet) <= 8192) return packet
+  }
+}
 
 export type Binding = {
   sessionID: string
@@ -39,9 +53,16 @@ export function createPlugin(options: {
   rpc: Rpc; context: Record<string, any>; schema: any; identity: Record<string, any>
   instructions: string; directory: string; binding: Binding
   beforeModel?: (sessionID: string) => Promise<void>
+  progressFd?: number
   telemetry?: Telemetry
 }) {
   const { rpc, context, schema, identity, instructions, directory, binding } = options
+  let changes: { start(key: string, command: boolean): void; finish(key: string, success: boolean): string[] } | undefined
+  if (options.progressFd !== undefined && context.execution) {
+    try {
+      changes = createRequire(import.meta.url)("/opt/agentteams/scripts/lib/run_output_changes.cjs")(context.context.outputDirectory)
+    } catch { /* Optional Core helper. */ }
+  }
   const measure = <T>(name: string, execute: () => Promise<T>) => options.telemetry
     ? options.telemetry.step(name, {}, execute) : execute()
   const guard = new Guard(rpc, identity, context, options.telemetry ? measure : undefined)
@@ -74,9 +95,36 @@ export function createPlugin(options: {
               if (native.sessionID !== binding.sessionID) throw Error("Unbound native session")
               const executeGuarded = () => guard.execute(definition.id, native.id, input, async () => {
                 const final = await measure("opencode.native." + definition.id, async () => {
-                  const result = await execute(input, native)
-                  return definition.id === "shell"
-                    ? measure("opencode.native.shell.wait", () => settleShell(binding.host, result, directory, native.signal)) : result
+                  const invoke = async () => {
+                    const result = await execute(input, native)
+                    return definition.id === "shell"
+                      ? measure("opencode.native.shell.wait", () => settleShell(binding.host, result, directory, native.signal)) : result
+                  }
+                  const shell = definition.id === "shell"
+                  if (options.progressFd !== undefined && ((shell && changes) || ["write", "edit"].includes(definition.id))) {
+                    const fd = options.progressFd
+                    const started = Date.now()
+                    const report = (status: string) => {
+                      if (status === "running") changes?.start(native.id, shell)
+                      const paths = status === "running" ? [] : changes?.finish(native.id, status === "succeeded")
+                      if (shell && !paths?.length) return
+                      try {
+                        const packet = progressPacket({ name: definition.id, id: native.id, directory, paths, started,
+                          path: (input as { path?: string }).path, time: Date.now(), status })
+                        if (packet) writeSync(fd, packet)
+                      } catch { /* Non-blocking display only. */ }
+                    }
+                    report("running")
+                    try {
+                      const result = await invoke()
+                      report(shell && (result.output?.exitCode || result.output?.signal) ? "failed" : "succeeded")
+                      return result
+                    } catch (error) {
+                      report("failed")
+                      throw error
+                    }
+                  }
+                  return invoke()
                 })
                 if (context.execution && !READ_ONLY.has(definition.id)) {
                   const files = await rpc("recovery", { action: "persist_outputs", identity,

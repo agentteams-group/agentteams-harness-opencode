@@ -18,6 +18,7 @@ from worker_handoff import recovery_scanned
 from runtime_observability import event as log
 
 from .config import load
+from .file_progress import file_progress
 from .prompts import prepare as prepare_prompts
 
 
@@ -95,8 +96,8 @@ class Bridge:
             log("inference.begin", runtime="opencode", task_id=identity.get("task_id"), event_id=(source or {}).get("event_id"))
         # The child and its native shell children share a process group. A
         # forced stop fences and terminates all of them, including on shutdown.
-        with tempfile.TemporaryFile(mode="w+") as output:
-            child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=output, stderr=None, text=True, start_new_session=True)
+        with tempfile.TemporaryFile(mode="w+") as output, file_progress(self.client, request, check) as fds:
+            child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=output, stderr=None, text=True, pass_fds=fds, start_new_session=True)
             child.stdin.write(json.dumps(request))
             child.stdin.close()
             deadline = time.monotonic() + int(os.getenv("AGENTTEAMS_TURN_TIMEOUT_S", "900"))
